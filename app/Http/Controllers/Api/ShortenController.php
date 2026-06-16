@@ -23,8 +23,8 @@ class ShortenController extends Controller
         $token->forceFill(['last_used_at' => now()])->save();
 
         $data = $request->validate([
-            'url' => 'required|url|max:2048',
-            'alias' => 'nullable|string|min:3|max:32',
+            'url' => 'required|url:http,https|max:2048',
+            'alias' => 'nullable|alpha_dash|min:3|max:32',
         ]);
 
         try {
