@@ -38,13 +38,24 @@ class InterstitialController extends Controller
         $data = $request->validate([
             'impression_token' => ['required', 'string', 'size:36'],
             'cf-turnstile-response' => ['nullable', 'string'],
-            'captcha_question_id' => ['nullable', 'integer'],
             'captcha_answer' => ['nullable', 'string'],
         ]);
 
-        // Nếu trang chờ hiển thị câu hỏi → bắt buộc trả lời đúng.
-        if (! empty($data['captcha_question_id'])) {
-            $question = \App\Models\CaptchaQuestion::find($data['captcha_question_id']);
+        // Token phải do server cấp ở trang chờ. Dùng get() (không pull) để câu trả lời
+        // sai không "đốt" token — người dùng thật vẫn được thử lại.
+        $sessionKey = "interstitial:{$data['impression_token']}";
+        $meta = session()->get($sessionKey);
+        if (! $meta || ($meta['slug'] ?? null) !== $slug) {
+            return response()->json([
+                'error' => 'invalid_token',
+                'message' => 'Token không hợp lệ hoặc đã sử dụng.',
+            ], 403);
+        }
+
+        // Thử thách do server gắn vào token, KHÔNG đọc từ payload của client.
+        // Client không thể bỏ qua câu hỏi bằng cách không gửi id nữa.
+        if (! empty($meta['question_id'])) {
+            $question = \App\Models\CaptchaQuestion::find($meta['question_id']);
             if (! $question || ! $question->isSolved($data['captcha_answer'] ?? null)) {
                 return response()->json([
                     'error' => 'captcha_failed',
@@ -53,14 +64,8 @@ class InterstitialController extends Controller
             }
         }
 
-        $sessionKey = "interstitial:{$data['impression_token']}";
-        $meta = session()->pull($sessionKey); // one-time use — pull removes from session
-        if (! $meta || ($meta['slug'] ?? null) !== $slug) {
-            return response()->json([
-                'error' => 'invalid_token',
-                'message' => 'Token không hợp lệ hoặc đã sử dụng.',
-            ], 403);
-        }
+        // Token + thử thách đều hợp lệ → tiêu thụ token (one-time use).
+        session()->forget($sessionKey);
 
         $elapsed = now()->timestamp - ($meta['issued_at'] ?? 0);
         if ($elapsed < self::MIN_DWELL_SECONDS) {

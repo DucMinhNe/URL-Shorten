@@ -46,10 +46,18 @@ class RedirectController extends Controller
         $picked = $ads->pickForInterstitial();
         $token = (string) Str::uuid();
 
+        // Câu hỏi xác minh được chọn 1 lần ở server và gắn cứng vào token.
+        $question = \App\Models\CaptchaQuestion::pickActive();
+        if ($question) {
+            $question->increment('shown_count');
+        }
+
         // Bind token to session so /{slug}/verify can detect replay / direct API call.
+        // Gắn luôn id câu hỏi: server quyết định có thử thách hay không, không phải client.
         session()->put("interstitial:{$token}", [
             'slug' => $slug,
             'issued_at' => now()->timestamp,
+            'question_id' => $question?->id,
         ]);
 
         foreach ($picked as $ad) {
@@ -63,11 +71,6 @@ class RedirectController extends Controller
                 ]);
                 $ad->increment('impressions');
             }
-        }
-
-        $question = \App\Models\CaptchaQuestion::pickActive();
-        if ($question) {
-            $question->increment('shown_count');
         }
 
         return view('interstitial.countdown', [
