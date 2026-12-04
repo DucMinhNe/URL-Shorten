@@ -27,7 +27,28 @@ class ShortLinkService
     public function assertOriginalUrlAllowed(string $url): void
     {
         $host = parse_url($url, PHP_URL_HOST);
-        if ($host && BlacklistDomain::where('domain', $host)->exists()) {
+        if (! $host) {
+            return;
+        }
+
+        $normalized = strtolower(rtrim($host, '.'));
+        if ($normalized === '') {
+            return;
+        }
+
+        $parts = explode('.', $normalized);
+        $candidates = [];
+        $count = count($parts);
+        if ($count <= 1) {
+            $candidates[] = $normalized;
+        } else {
+            for ($i = 0; $i <= $count - 2; $i++) {
+                $candidates[] = implode('.', array_slice($parts, $i));
+            }
+        }
+
+        $placeholders = implode(',', array_fill(0, count($candidates), '?'));
+        if (BlacklistDomain::whereRaw("LOWER(domain) IN ({$placeholders})", $candidates)->exists()) {
             throw new RuntimeException('Domain bị chặn (blacklisted).');
         }
     }
