@@ -112,6 +112,10 @@ class ShortLinkController extends Controller
 
     public function update(UpdateShortLinkRequest $request, ShortLink $link)
     {
+        if ($link->status === 'blocked') {
+            return back()->withErrors(['status' => __('Liên kết đã bị quản trị viên chặn và không thể chỉnh sửa.')]);
+        }
+
         try {
             $this->svc->assertOriginalUrlAllowed($request->original_url);
         } catch (\RuntimeException $e) {
@@ -150,6 +154,9 @@ class ShortLinkController extends Controller
         ]);
 
         $links = $request->user()->shortLinks()->whereIn('id', $data['ids']);
+        if (in_array($data['action'], ['activate', 'disable'], true)) {
+            $links->where('status', '!=', 'blocked');
+        }
         $count = (clone $links)->count();
 
         match ($data['action']) {
@@ -167,6 +174,10 @@ class ShortLinkController extends Controller
     public function clone(ShortLink $link)
     {
         abort_unless($link->user_id === request()->user()->id, 403);
+
+        if ($link->status === 'blocked') {
+            return back()->withErrors(['status' => __('Liên kết đã bị quản trị viên chặn và không thể nhân bản.')]);
+        }
 
         $copy = $this->svc->create(
             $link->user_id,
