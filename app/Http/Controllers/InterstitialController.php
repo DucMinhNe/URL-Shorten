@@ -64,9 +64,7 @@ class InterstitialController extends Controller
             }
         }
 
-        // Token + thử thách đều hợp lệ → tiêu thụ token (one-time use).
-        session()->forget($sessionKey);
-
+        // Kiểm tra thời gian chờ trước khi tiêu thụ token để người bấm hơi sớm vẫn chờ thêm và thử lại được.
         $elapsed = now()->timestamp - ($meta['issued_at'] ?? 0);
         if ($elapsed < self::MIN_DWELL_SECONDS) {
             return response()->json([
@@ -75,9 +73,33 @@ class InterstitialController extends Controller
             ], 422);
         }
 
+        // Token + thử thách + thời gian chờ đều hợp lệ → tiêu thụ token (one-time use).
+        session()->forget($sessionKey);
+
         $link = ShortLink::where('slug', $slug)->where('status', 'active')->first();
         if (! $link) {
             return response()->json(['error' => 'not_found'], 404);
+        }
+
+        if ($link->isExpired()) {
+            return response()->json([
+                'error' => 'expired',
+                'message' => 'Liên kết đã hết hạn.',
+            ], 410);
+        }
+
+        if ($link->isLimitReached()) {
+            return response()->json([
+                'error' => 'limit_reached',
+                'message' => 'Liên kết đã đạt giới hạn lượt truy cập.',
+            ], 410);
+        }
+
+        if ($link->hasPassword() && ! session()->has("unlocked:{$slug}")) {
+            return response()->json([
+                'error' => 'password_required',
+                'message' => 'Vui lòng nhập mật khẩu để mở khóa liên kết.',
+            ], 403);
         }
 
         $captchaPass = $this->captcha->verify(
