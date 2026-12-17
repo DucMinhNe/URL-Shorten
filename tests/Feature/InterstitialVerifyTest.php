@@ -68,3 +68,110 @@ it('passes verify and returns redirect_url when the bound challenge is solved', 
 
     expect(Click::where('is_valid', true)->count())->toBe(1);
 });
+
+it('rejects verify when the link expires before verification completes', function () {
+    $link = ShortLink::factory()->create([
+        'slug' => 'exp01',
+        'status' => 'active',
+        'expires_at' => now()->addSeconds(3),
+        'original_url' => 'https://example.com/expired-secret',
+    ]);
+
+    $html = $this->get("/{$link->slug}")->assertOk()->getContent();
+    expect(preg_match('/name="impression_token"\s+value="([^"]+)"/', $html, $m))->toBe(1);
+    $token = $m[1];
+
+    $this->travel(6)->seconds();
+
+    $this->post("/{$link->slug}/verify", [
+        'impression_token' => $token,
+        'cf-turnstile-response' => 'demo-pass',
+    ])->assertStatus(410)
+        ->assertJsonPath('error', 'expired')
+        ->assertJsonMissing(['redirect_url' => 'https://example.com/expired-secret']);
+
+    expect(Click::count())->toBe(0);
+});
+
+it('rejects verify when the link reaches max_clicks before verification completes', function () {
+    $link = ShortLink::factory()->create([
+        'slug' => 'cap01',
+        'status' => 'active',
+        'max_clicks' => 1,
+        'total_clicks' => 0,
+        'original_url' => 'https://example.com/capped-secret',
+    ]);
+
+    $html = $this->get("/{$link->slug}")->assertOk()->getContent();
+    expect(preg_match('/name="impression_token"\s+value="([^"]+)"/', $html, $m))->toBe(1);
+    $token = $m[1];
+
+    // Another visitor consumes the final click slot while this tab is counting down.
+    $link->update(['total_clicks' => 1]);
+    $this->travel(6)->seconds();
+
+    $this->post("/{$link->slug}/verify", [
+        'impression_token' => $token,
+        'cf-turnstile-response' => 'demo-pass',
+    ])->assertStatus(410)
+        ->assertJsonPath('error', 'limit_reached')
+        ->assertJsonMissing(['redirect_url' => 'https://example.com/capped-secret']);
+
+    expect(Click::count())->toBe(0);
+    expect($link->fresh()->total_clicks)->toBe(1);
+});
+
+it('rejects verify for a password-protected link when the session has not unlocked it', function () {
+    $link = ShortLink::factory()->create([
+        'slug' => 'pwd01',
+        'status' => 'active',
+        'original_url' => 'https://example.com/private-target',
+    ]);
+
+    $html = $this->get("/{$link->slug}")->assertOk()->getContent();
+    expect(preg_match('/name="impression_token"\s+value="([^"]+)"/', $html, $m))->toBe(1);
+    $token = $m[1];
+
+    // Owner enables password protection after the interstitial token was issued.
+    $link->update(['password' => bcrypt('secret123')]);
+    $this->travel(6)->seconds();
+
+    $this->post("/{$link->slug}/verify", [
+        'impression_token' => $token,
+        'cf-turnstile-response' => 'demo-pass',
+    ])->assertStatus(403)
+        ->assertJsonPath('error', 'password_required')
+        ->assertJsonMissing(['redirect_url' => 'https://example.com/private-target']);
+
+    expect(Click::count())->toBe(0);
+});
+
+it('preserves the impression token when submitted before minimum dwell time so retrying succeeds', function () {
+    $link = ShortLink::factory()->create([
+        'slug' => 'dwell01',
+        'status' => 'active',
+        'original_url' => 'https://example.com/after-wait',
+    ]);
+
+    $html = $this->get("/{$link->slug}")->assertOk()->getContent();
+    expect(preg_match('/name="impression_token"\s+value="([^"]+)"/', $html, $m))->toBe(1);
+    $token = $m[1];
+
+    $this->travel(1)->seconds();
+
+    $this->post("/{$link->slug}/verify", [
+        'impression_token' => $token,
+        'cf-turnstile-response' => 'demo-pass',
+    ])->assertStatus(422)
+        ->assertJsonPath('error', 'too_fast');
+
+    $this->travel(5)->seconds();
+
+    $this->post("/{$link->slug}/verify", [
+        'impression_token' => $token,
+        'cf-turnstile-response' => 'demo-pass',
+    ])->assertOk()
+        ->assertJsonPath('redirect_url', 'https://example.com/after-wait');
+
+    expect(Click::where('is_valid', true)->count())->toBe(1);
+});
